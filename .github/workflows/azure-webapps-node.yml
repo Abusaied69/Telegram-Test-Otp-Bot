@@ -1,0 +1,261 @@
+import os
+import sqlite3
+import phonenumbers
+import pycountry
+
+from pyrogram import Client, filters
+from dotenv import load_dotenv
+
+load_dotenv()
+
+BOT_TOKEN = os.getenv("8752080767:AAGFsAYe_96LDTGkjwfijlCALZffDb92Bdg")
+ADMIN_ID = int(os.getenv("6600482236"))
+
+app = Client(
+    "global_panel",
+    bot_token=BOT_TOKEN,
+    api_id=12345,
+    api_hash="YOUR_API_HASH"
+)
+
+# ================= DATABASE =================
+
+db = sqlite3.connect("numbers.db", check_same_thread=False)
+cursor = db.cursor()
+
+cursor.execute("""
+CREATE TABLE IF NOT EXISTS numbers(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    number TEXT,
+    country TEXT,
+    code TEXT,
+    flag TEXT
+)
+""")
+
+db.commit()
+
+# ================= ADMIN FILTER =================
+
+def is_admin(_, __, message):
+    return message.from_user.id == ADMIN_ID
+
+admin = filters.create(is_admin)
+
+# ================= COUNTRY FLAG =================
+
+def country_to_flag(country_code):
+    return ''.join(
+        chr(127397 + ord(c))
+        for c in country_code.upper()
+    )
+
+# ================= GET COUNTRY =================
+
+def parse_number(phone):
+
+    try:
+        parsed = phonenumbers.parse(phone)
+
+        country_code = f"+{parsed.country_code}"
+
+        region = phonenumbers.region_code_for_number(parsed)
+
+        country = pycountry.countries.get(alpha_2=region)
+
+        country_name = country.name if country else "Unknown"
+
+        flag = country_to_flag(region)
+
+        return {
+            "country": country_name,
+            "code": country_code,
+            "flag": flag
+        }
+
+    except:
+        return None
+
+# ================= START =================
+
+@app.on_message(filters.command("start") & admin)
+def start(_, message):
+
+    text = """
+🌍 Global Number Panel
+
+Commands:
+
+/add +8801XXXXXXXXX
+/delete +8801XXXXXXXXX
+/list
+/search country
+"""
+
+    message.reply(text)
+
+# ================= ADD =================
+
+@app.on_message(filters.command("add") & admin)
+def add_number(_, message):
+
+    try:
+        phone = message.text.split(None, 1)[1]
+
+        data = parse_number(phone)
+
+        if not data:
+            return message.reply("❌ Invalid number")
+
+        cursor.execute("""
+        INSERT INTO numbers
+        (number, country, code, flag)
+        VALUES (?, ?, ?, ?)
+        """, (
+            phone,
+            data["country"],
+            data["code"],
+            data["flag"]
+        ))
+
+        db.commit()
+
+        message.reply(
+            f"✅ Number Added\n\n"
+            f"{data['flag']} {data['country']}\n"
+            f"📞 {phone}\n"
+            f"🌐 Code: {data['code']}"
+        )
+
+    except:
+        message.reply("Usage:\n/add +8801XXXXXXXXX")
+
+# ================= DELETE =================
+
+@app.on_message(filters.command("delete") & admin)
+def delete_number(_, message):
+
+    try:
+        phone = message.text.split(None, 1)[1]
+
+        cursor.execute(
+            "DELETE FROM numbers WHERE number=?",
+            (phone,)
+        )
+
+        db.commit()
+
+        message.reply(f"❌ Deleted {phone}")
+
+    except:
+        message.reply("Usage:\n/delete +8801XXXXXXXXX")
+
+# ================= LIST =================
+
+@app.on_message(filters.command("list") & admin)
+def list_numbers(_, message):
+
+    cursor.execute("""
+    SELECT number, country, code, flag
+    FROM numbers
+    """)
+
+    rows = cursor.fetchall()
+
+    if not rows:
+        return message.reply("No numbers found.")
+
+    text = "📋 Global Numbers List\n\n"
+
+    for row in rows:
+        text += (
+            f"{row[3]} {row[1]}\n"
+            f"📞 {row[0]}\n"
+            f"🌐 {row[2]}\n\n"
+        )
+
+    if len(text) > 4000:
+        with open("list.txt", "w", encoding="utf-8") as f:
+            f.write(text)
+
+        message.reply_document("list.txt")
+    else:
+        message.reply(text)
+
+# ================= SEARCH COUNTRY =================
+
+@app.on_message(filters.command("search") & admin)
+def search_country(_, message):
+
+    try:
+        keyword = message.text.split(None, 1)[1]
+
+        cursor.execute("""
+        SELECT number, country, code, flag
+        FROM numbers
+        WHERE country LIKE ?
+        """, (f"%{keyword}%",))
+
+        rows = cursor.fetchall()
+
+        if not rows:
+            return message.reply("No result found.")
+
+        text = f"🔍 Search Result: {keyword}\n\n"
+
+        for row in rows:
+            text += (
+                f"{row[3]} {row[1]}\n"
+                f"📞 {row[0]}\n"
+                f"🌐 {row[2]}\n\n"
+            )
+
+        message.reply(text)
+
+    except:
+        message.reply("Usage:\n/search Bangladesh")
+
+# ================= FILE IMPORT =================
+
+@app.on_message(filters.document & admin)
+def import_numbers(_, message):
+
+    file_path = message.download()
+
+    count = 0
+
+    with open(file_path, "r", encoding="utf-8") as f:
+
+        for line in f:
+
+            phone = line.strip()
+
+            if not phone:
+                continue
+
+            data = parse_number(phone)
+
+            if not data:
+                continue
+
+            cursor.execute("""
+            INSERT INTO numbers
+            (number, country, code, flag)
+            VALUES (?, ?, ?, ?)
+            """, (
+                phone,
+                data["country"],
+                data["code"],
+                data["flag"]
+            ))
+
+            count += 1
+
+    db.commit()
+
+    message.reply(f"✅ Imported {count} numbers")
+
+# ================= RUN =================
+
+print("🌍 Global Bot Running...")
+app.run()
